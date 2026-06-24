@@ -1,94 +1,56 @@
 # Portfolio Dashboard
 
-A dynamic portfolio dashboard that shows your stock holdings with **live market data**,
-grouped by sector, refreshing automatically every 15 seconds.
+A React app that shows my stock portfolio with live prices, grouped by sector and
+refreshed every 15 seconds.
 
-Built with **Next.js (App Router)**, **TypeScript**, and **Tailwind CSS**. The Next.js
-API route acts as the Node.js backend that talks to the market data source, so no
-financial API ever runs in the browser.
+## Stack
 
-## Features
+- **React** (with Vite) for the frontend
+- **Tailwind CSS** for styling
+- **Node** serverless function (`/api/portfolio`) for the backend, which fetches the
+  prices and does the calculations
 
-- **Live holdings table** — Particulars, Buy Price, Qty, Investment, Portfolio %,
-  NSE/BSE code, CMP, Present Value, Gain/Loss, P/E ratio, Latest EPS.
-- **Auto-refresh** — CMP, Present Value and Gain/Loss update every 15 seconds.
-- **Colour coding** — gains in green, losses in red.
-- **Sector grouping** — stocks grouped by sector (Financials, Technology, …) with
-  per-sector Investment / Present Value / Gain-Loss totals, plus portfolio-wide totals.
-- **Resilient** — server-side caching to avoid rate limits, graceful error handling,
-  and a "last known prices" fallback if a refresh fails.
-- **Responsive** — adapts from mobile to desktop; wide tables scroll horizontally.
+## How it works
 
-## Tech stack
+1. The React app (`src/App.jsx`) calls `GET /api/portfolio` when it loads, then again
+   every 15 seconds.
+2. The backend (`api/portfolio.js`) fetches the current price of each stock from Yahoo
+   Finance, calculates investment / present value / gain-loss / portfolio %, groups the
+   stocks by sector, and returns it all as JSON.
+3. The app renders the summary cards and one table per sector. Gains are green, losses
+   are red.
 
-| Layer        | Choice                                              |
-| ------------ | --------------------------------------------------- |
-| Framework    | Next.js 15 (App Router)                             |
-| Language     | TypeScript                                          |
-| Styling      | Tailwind CSS v4                                     |
-| Table        | TanStack Table (`@tanstack/react-table`)            |
-| Market data  | Yahoo Finance public chart endpoint (no API key)     |
-| Backend      | Next.js Route Handler (`/api/portfolio`) — Node     |
+I keep the data fetching on the backend because the browser can't call Yahoo directly
+(CORS), and so no external URLs are exposed to the client.
 
 ## Project structure
 
 ```
-app/
-  api/portfolio/route.ts   # Node backend: fetches quotes, returns computed portfolio JSON
-  page.tsx                 # Dashboard UI (client component, 15s polling)
-  layout.tsx, globals.css
-components/
-  PortfolioTable.tsx       # Sector-grouped table built with TanStack Table
-lib/
-  types.ts                 # Shared TypeScript types
-  portfolio-data.ts        # The holdings (sample data — swap for the real sheet)
-  finance.ts               # Yahoo chart-endpoint fetch + in-memory cache + stale fallback
-  build-portfolio.ts       # Pure: holdings + quotes -> computed rows, sectors, totals
-  format.ts                # Currency / number / colour helpers
-  use-portfolio.ts         # Client hook: polls the API every 15s
+api/portfolio.js                 backend: fetch prices + calculations
+src/App.jsx                      main page: loads data, 15s refresh, summary cards
+src/components/SectorTable.jsx   one table per sector
+src/format.js                    rupee / number / colour helpers
+src/index.css                    Tailwind + base styles
 ```
 
-## Data flow
+## Run locally
 
-1. The browser mounts `page.tsx`, which calls `usePortfolio()`.
-2. `usePortfolio` fetches `GET /api/portfolio` immediately, then every 15s.
-3. The route handler reads the holdings, calls `getQuotes()` (Yahoo, cached ~12s),
-   then `buildPortfolio()` computes Investment, Present Value, Gain/Loss, Portfolio %,
-   groups by sector and sums the totals.
-4. The UI renders the grouped table and colour-codes gains/losses.
-
-All derived numbers are computed in `build-portfolio.ts`, which is a pure function —
-no network, easy to read and test.
-
-## Running locally
-
-```bash
+```
 npm install
-npm run dev      # http://localhost:3000
+npm run dev
 ```
 
-Production build:
+That opens the React app on http://localhost:5173. The `/api/portfolio` function runs on
+Vercel; to run the API locally too, use `npx vercel dev`, which serves both the React app
+and the function together.
 
-```bash
-npm run build
-npm start
-```
+## Deploy
 
-## Configuring your portfolio
+Hosted on Vercel. Push to GitHub and import the repo on Vercel — it builds the Vite app
+and runs `api/portfolio.js` as a serverless function automatically.
 
-Edit `lib/portfolio-data.ts`. Each holding needs a Yahoo Finance `symbol`
-(`.NS` suffix for NSE, `.BO` for BSE), e.g. `RELIANCE.NS`, plus the buy price,
-quantity and sector.
+## Note on the data source
 
-## Deployment
-
-Deploys to **Vercel** with zero config (it auto-detects Next.js). Push the repo to
-GitHub, import it on Vercel, deploy. The `/api/portfolio` route runs as a serverless
-Node function. Netlify works too via its Next.js adapter.
-
-## Notes on the data source
-
-Yahoo and Google Finance have no official public API. Live price (CMP) is read from
-Yahoo's **public chart endpoint** (no auth, works from cloud IPs). P/E and latest
-earnings are quarterly fundamentals served as reference data with each holding. See
-[`CHALLENGES.md`](./CHALLENGES.md) for the production datacenter-IP issue and the fix.
+Yahoo Finance has no official public API, so prices come from its public chart endpoint
+(`query1.finance.yahoo.com/v8/finance/chart/<symbol>`), which needs no API key. P/E and
+latest earnings are quarterly figures kept alongside each holding. See CHALLENGES.md.

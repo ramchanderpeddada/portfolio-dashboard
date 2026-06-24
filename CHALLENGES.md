@@ -1,89 +1,40 @@
-# Technical Challenges & Solutions
+# Challenges I faced
 
-This document explains the key challenges in building the portfolio dashboard and the
-decisions I made to address them.
+## 1. No official API for the stock data
 
-## 1. No official API for Yahoo / Google Finance
+Yahoo Finance doesn't have an official public API. I used its public chart endpoint
+(the one their own website uses), which returns the current price and needs no API key.
+P/E ratio and latest earnings are quarterly numbers that don't change during the day, so
+I keep them next to each stock instead of fetching them every refresh.
 
-**Challenge.** The case study flags this up front: neither Yahoo Finance nor Google
-Finance has an official public API. Data has to come from unofficial endpoints, which
-can change or be rate-limited.
+## 2. The browser can't call Yahoo directly
 
-**Solution.** Live price (CMP) is read from Yahoo's **public chart endpoint**
-(`query1.finance.yahoo.com/v8/finance/chart/<symbol>`) — the same endpoint Yahoo's own
-website uses to draw charts. It returns `meta.regularMarketPrice` and, crucially, needs
-no authentication. P/E ratio and latest earnings are quarterly fundamentals (they don't
-change intraday), so they're served as reference values alongside each holding rather
-than re-scraped on every 15-second tick.
+If I fetch Yahoo from the React app, the request is blocked by CORS, and it would also
+expose the request in the browser. So I put the fetching in a small Node function
+(`api/portfolio.js`). The React app only talks to my own `/api/portfolio`.
 
-## 2. The production-only failure: Yahoo blocks datacenter IPs (the big one)
+## 3. It worked on my machine but failed once deployed
 
-**Challenge.** My first version used the popular `yahoo-finance2` library. It worked in
-some local runs, **built clean, and passed type-checks — then returned HTTP 502 on every
-request once deployed to Vercel.** This is the most important thing I learned on this
-assignment.
+My first attempt used a popular Yahoo library. It used Yahoo's "crumb"-protected
+endpoint, which Yahoo blocks from cloud/datacenter servers, so the deployed version
+returned an error every time even though it worked locally. I switched to the public
+chart endpoint, which works from anywhere. Lesson: a working local build doesn't prove
+the deployed version works — I had to test the real deployment.
 
-**Root cause.** `yahoo-finance2` calls Yahoo's *crumb-gated* quote endpoint (it first
-fetches a "crumb" token + cookie, then the quote). Yahoo aggressively rate-limits and
-blocks that endpoint from **datacenter IP ranges** (Vercel, AWS, etc.) with `429 / 401`.
-So the exact code that compiled and looked correct failed in production, because the
-failure was environmental, not logical.
+## 4. Not hammering Yahoo every 15 seconds
 
-**Solution.** I switched the live-price path to the **public chart endpoint**, which is
-not crumb-gated and works from cloud IPs. I confirmed it by hitting it directly from the
-server (it returns prices reliably) before rewiring. Lesson: **a green build is not proof
-a networked feature works — you have to exercise the real runtime, in the real
-environment.**
+The page refreshes every 15 seconds. I fetch all the stocks in parallel in one round
+(Promise.all) instead of one slow request after another, and if a single stock fails to
+load it just shows "—" instead of breaking the whole table.
 
-## 3. Rate limiting & not hammering the source
+## 5. Numbers that look wrong but aren't
 
-**Challenge.** The client polls every 15 seconds, for 26 symbols. Naively that's a burst
-of requests on a loop and a fast route to being throttled.
+A few stocks (like HDFC Bank and Bajaj Finance) show big losses. That's because the buy
+price in the sheet is from before a stock split / bonus, so the old price and the new
+price aren't directly comparable. It's a data thing, not a bug in the calculation.
 
-**Solution.** Two layers in `lib/finance.ts`:
-- **Server-side cache** — the last good price map is held in memory for ~12s, so multiple
-  client polls (and React Strict-Mode's double render in dev) collapse onto roughly one
-  upstream fetch per cycle.
-- **Parallel + isolated fetches** — all symbols are fetched concurrently with
-  `Promise.all`, and a single symbol failing returns `null` for just that stock (shown as
-  "—") instead of failing the whole table.
+## What I'd improve with more time
 
-## 4. Keeping data fetching off the client
-
-**Challenge.** Fetching must not happen in the browser — for security and because Yahoo's
-endpoints reject browser-origin (CORS) calls.
-
-**Solution.** All fetching runs in the Next.js Route Handler (`/api/portfolio`) on the
-Node server. The browser only talks to my own endpoint and never sees an external URL.
-
-## 5. Live updates without the table flickering
-
-**Challenge.** Refreshing every 15s must not blank the screen or wipe data on a failed
-refresh.
-
-**Solution.** The `usePortfolio` hook keeps the previous response on screen while the
-next request is in flight; on success it swaps in fresh data, on failure it keeps the old
-data and shows a non-blocking banner. A `mounted` ref avoids post-unmount state updates,
-and only the very first load shows a spinner.
-
-## 6. Graceful degradation
-
-If every live fetch fails, the server returns the last good cache flagged `stale` (the UI
-shows a "last known prices" badge); any missing single value renders as "—" because every
-derived figure is null-guarded. The dashboard never hard-crashes on bad upstream data.
-
-## 7. Correct financial math
-
-Investment = Buy × Qty, Present Value = CMP × Qty, Gain/Loss = Present − Investment,
-Portfolio % = this investment ÷ total investment. All of it lives in one pure function,
-`buildPortfolio()` (no I/O), so the arithmetic is easy to follow and test. Note some
-holdings show large losses because the purchase price predates corporate actions (stock
-splits / bonuses, e.g. HDFC Bank, Bajaj Finance) — a real data nuance, not a bug.
-
-## What I'd add with more time
-
-- A second source (e.g. NSE/BSE official quote pages) to cross-check prices.
-- Persisting holdings via DB or an Excel upload instead of a static file.
-- Live P/E via Yahoo's quoteSummary with a server-side cookie jar, or a proxy, to bypass
-  the datacenter block.
-- Unit tests around `buildPortfolio()` and a sparkline per row.
+- Let the user upload their own holdings instead of keeping them in the code.
+- Add a small chart per stock.
+- A second price source to cross-check Yahoo.

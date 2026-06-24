@@ -1,12 +1,5 @@
-/node_modules
-/.next
-/out
-/build
+node_modules
+dist
 .DS_Store
-*.pem
-.env*
 .vercel
-next-env.d.ts
-*.tsbuildinfo
-probe.mjs
 .claude/
