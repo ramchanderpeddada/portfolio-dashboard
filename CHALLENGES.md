@@ -5,96 +5,85 @@ decisions I made to address them.
 
 ## 1. No official API for Yahoo / Google Finance
 
-**Challenge.** The case study itself flags this: neither Yahoo Finance nor Google
-Finance offers an official public API. Data has to come from unofficial libraries or
-scraping, both of which can break when the upstream site changes.
+**Challenge.** The case study flags this up front: neither Yahoo Finance nor Google
+Finance has an official public API. Data has to come from unofficial endpoints, which
+can change or be rate-limited.
 
-**Solution.** I used the `yahoo-finance2` community library, which wraps Yahoo's
-internal `quote` endpoint. A single call returns everything I need for one symbol:
+**Solution.** Live price (CMP) is read from Yahoo's **public chart endpoint**
+(`query1.finance.yahoo.com/v8/finance/chart/<symbol>`) — the same endpoint Yahoo's own
+website uses to draw charts. It returns `meta.regularMarketPrice` and, crucially, needs
+no authentication. P/E ratio and latest earnings are quarterly fundamentals (they don't
+change intraday), so they're served as reference values alongside each holding rather
+than re-scraped on every 15-second tick.
 
-- `regularMarketPrice` → **CMP**
-- `trailingPE` → **P/E ratio**
-- `epsTrailingTwelveMonths` → **Latest earnings (EPS)**
+## 2. The production-only failure: Yahoo blocks datacenter IPs (the big one)
 
-So although the brief lists Google Finance for P/E and earnings, in practice the Yahoo
-quote payload already carries both, from one reliable source, in one request. Scraping
-Google Finance separately would add a second fragile dependency for data I already have.
-I documented this rather than hide it — picking one robust source over two flaky ones is
-the engineering call. (Google Finance scraping with Cheerio remains a drop-in option in
-`finance.ts` if a reviewer specifically wants two distinct sources.)
+**Challenge.** My first version used the popular `yahoo-finance2` library. It worked in
+some local runs, **built clean, and passed type-checks — then returned HTTP 502 on every
+request once deployed to Vercel.** This is the most important thing I learned on this
+assignment.
 
-## 2. The library's default export is a class, not an object
+**Root cause.** `yahoo-finance2` calls Yahoo's *crumb-gated* quote endpoint (it first
+fetches a "crumb" token + cookie, then the quote). Yahoo aggressively rate-limits and
+blocks that endpoint from **datacenter IP ranges** (Vercel, AWS, etc.) with `429 / 401`.
+So the exact code that compiled and looked correct failed in production, because the
+failure was environmental, not logical.
 
-**Challenge.** `yahoo-finance2`'s bundled TypeScript types model the default export as
-an object with static methods (`yahooFinance.quote(...)`). At runtime that is wrong —
-the default export is a **class** whose methods live on the prototype, so
-`YahooFinance.quote` is `undefined`. Code that type-checks would still crash at runtime.
+**Solution.** I switched the live-price path to the **public chart endpoint**, which is
+not crumb-gated and works from cloud IPs. I confirmed it by hitting it directly from the
+server (it returns prices reliably) before rewiring. Lesson: **a green build is not proof
+a networked feature works — you have to exercise the real runtime, in the real
+environment.**
 
-**Solution.** Instantiate it (`new YahooFinance().quote(...)`) and cast the import to the
-constructor shape I actually use. I found this by probing the runtime export
-(`typeof`, `Object.keys`) rather than trusting the `.d.ts`. This is the kind of mismatch
-that only surfaces when you run the code, not when you compile it — a good reminder to
-verify against the real runtime.
+## 3. Rate limiting & not hammering the source
 
-## 3. Rate limiting (HTTP 429)
+**Challenge.** The client polls every 15 seconds, for 26 symbols. Naively that's a burst
+of requests on a loop and a fast route to being throttled.
 
-**Challenge.** Yahoo first issues a "crumb"/cookie, then rate-limits requests. Hitting
-it on every render, for every symbol, every 15 seconds, gets the IP blocked with
-`429 Too Many Requests` — which I reproduced during development.
+**Solution.** Two layers in `lib/finance.ts`:
+- **Server-side cache** — the last good price map is held in memory for ~12s, so multiple
+  client polls (and React Strict-Mode's double render in dev) collapse onto roughly one
+  upstream fetch per cycle.
+- **Parallel + isolated fetches** — all symbols are fetched concurrently with
+  `Promise.all`, and a single symbol failing returns `null` for just that stock (shown as
+  "—") instead of failing the whole table.
 
-**Solution.** Two layers:
+## 4. Keeping data fetching off the client
 
-- **Batching.** `quote()` accepts an array, so all symbols are fetched in **one**
-  request per refresh, not one per stock.
-- **Server-side caching.** `finance.ts` keeps the last successful batch in memory for
-  ~12 seconds. Multiple clients (and React Strict-Mode's double-invoke in dev) share one
-  upstream call within that window, so the 15s client poll never translates into more
-  than ~one upstream request per cycle.
+**Challenge.** Fetching must not happen in the browser — for security and because Yahoo's
+endpoints reject browser-origin (CORS) calls.
 
-## 4. Keeping secrets and scraping off the client
-
-**Challenge.** The data fetching must not run in the browser — both for security (no
-keys/headers exposed) and because the Yahoo endpoints reject browser-origin CORS calls.
-
-**Solution.** All fetching happens in the Next.js Route Handler (`/api/portfolio`),
-which runs on the Node server. The browser only ever talks to my own endpoint. I also
-marked `yahoo-finance2` as a `serverExternalPackages` entry so it's never bundled into
-client code.
+**Solution.** All fetching runs in the Next.js Route Handler (`/api/portfolio`) on the
+Node server. The browser only talks to my own endpoint and never sees an external URL.
 
 ## 5. Live updates without the table flickering
 
-**Challenge.** Refreshing every 15s must not blank the screen or lose scroll position,
-and a failed refresh must not wipe the data already on screen.
+**Challenge.** Refreshing every 15s must not blank the screen or wipe data on a failed
+refresh.
 
-**Solution.** The `usePortfolio` hook keeps the previous response in state while the
-next request is in flight. On success it swaps in fresh data; on failure it keeps the
-old data and shows a non-blocking error banner ("Retrying automatically…"). A `mounted`
-ref prevents state updates after unmount. Only the very first load shows a spinner.
+**Solution.** The `usePortfolio` hook keeps the previous response on screen while the
+next request is in flight; on success it swaps in fresh data, on failure it keeps the old
+data and shows a non-blocking banner. A `mounted` ref avoids post-unmount state updates,
+and only the very first load shows a spinner.
 
 ## 6. Graceful degradation
 
-**Challenge.** Scraped data is inherently unreliable — a request can fail at any time.
-
-**Solution.** Three fallback levels: (a) if a live fetch fails but a cache exists, the
-server returns the cached data flagged `stale: true` and the UI shows a "showing last
-known prices" badge; (b) if there's no cache at all, the API returns `502` and the UI
-shows the error banner over whatever it last had; (c) any missing field on a single
-stock renders as `—` instead of breaking the row, since every computed value is
-null-guarded.
+If every live fetch fails, the server returns the last good cache flagged `stale` (the UI
+shows a "last known prices" badge); any missing single value renders as "—" because every
+derived figure is null-guarded. The dashboard never hard-crashes on bad upstream data.
 
 ## 7. Correct financial math
 
-**Challenge.** Several columns are derived and must stay internally consistent:
 Investment = Buy × Qty, Present Value = CMP × Qty, Gain/Loss = Present − Investment,
-Portfolio % = this investment ÷ total investment.
-
-**Solution.** All of it lives in one pure function, `buildPortfolio()`, with no I/O, so
-the arithmetic is easy to follow and verify. Portfolio % is computed against the
-portfolio-wide investment total in a first pass before per-row enrichment.
+Portfolio % = this investment ÷ total investment. All of it lives in one pure function,
+`buildPortfolio()` (no I/O), so the arithmetic is easy to follow and test. Note some
+holdings show large losses because the purchase price predates corporate actions (stock
+splits / bonuses, e.g. HDFC Bank, Bajaj Finance) — a real data nuance, not a bug.
 
 ## What I'd add with more time
 
-- A Google Finance scraper as a true second source, to cross-check P/E.
-- Persisting holdings (DB / file upload of the Excel sheet) instead of hard-coding.
-- A small sparkline per row (`recharts`) and a WebSocket feed for sub-second updates.
-- Unit tests around `buildPortfolio()` (pure, so trivial to test) and a fetch mock.
+- A second source (e.g. NSE/BSE official quote pages) to cross-check prices.
+- Persisting holdings via DB or an Excel upload instead of a static file.
+- Live P/E via Yahoo's quoteSummary with a server-side cookie jar, or a proxy, to bypass
+  the datacenter block.
+- Unit tests around `buildPortfolio()` and a sparkline per row.

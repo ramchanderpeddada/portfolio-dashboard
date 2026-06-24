@@ -27,7 +27,7 @@ financial API ever runs in the browser.
 | Language     | TypeScript                                          |
 | Styling      | Tailwind CSS v4                                     |
 | Table        | TanStack Table (`@tanstack/react-table`)            |
-| Market data  | `yahoo-finance2` (unofficial Yahoo Finance library) |
+| Market data  | Yahoo Finance public chart endpoint (no API key)     |
 | Backend      | Next.js Route Handler (`/api/portfolio`) — Node     |
 
 ## Project structure
@@ -42,7 +42,7 @@ components/
 lib/
   types.ts                 # Shared TypeScript types
   portfolio-data.ts        # The holdings (sample data — swap for the real sheet)
-  finance.ts               # Yahoo fetch + in-memory cache + stale fallback
+  finance.ts               # Yahoo chart-endpoint fetch + in-memory cache + stale fallback
   build-portfolio.ts       # Pure: holdings + quotes -> computed rows, sectors, totals
   format.ts                # Currency / number / colour helpers
   use-portfolio.ts         # Client hook: polls the API every 15s
@@ -88,7 +88,7 @@ Node function. Netlify works too via its Next.js adapter.
 
 ## Notes on the data source
 
-Yahoo and Google Finance have **no official public API**. This project uses the
-`yahoo-finance2` community library, which scrapes Yahoo's internal endpoints. P/E and
-latest earnings come from the same Yahoo quote payload as CMP. See
-[`CHALLENGES.md`](./CHALLENGES.md) for the trade-offs and how rate limits are handled.
+Yahoo and Google Finance have no official public API. Live price (CMP) is read from
+Yahoo's **public chart endpoint** (no auth, works from cloud IPs). P/E and latest
+earnings are quarterly fundamentals served as reference data with each holding. See
+[`CHALLENGES.md`](./CHALLENGES.md) for the production datacenter-IP issue and the fix.

@@ -1,82 +1,69 @@
-import YahooFinanceClass from "yahoo-finance2";
-import type { Quote } from "./types";
+import type { CmpMap } from "./types";
 
-// The fields we read off a Yahoo quote. (Yahoo returns many more.)
-interface YahooQuote {
-  symbol: string;
-  regularMarketPrice?: number;
-  trailingPE?: number;
-  epsTrailingTwelveMonths?: number;
-}
+// --- Why this uses the chart endpoint, not yahoo-finance2 ------------------
+// Yahoo has no official public API. The popular `yahoo-finance2` library calls
+// Yahoo's "crumb"-gated quote endpoint, which Yahoo rate-limits and blocks from
+// datacenter IPs (Vercel, AWS, etc.) -> HTTP 429/401 in production. Yahoo's
+// public chart endpoint (used by their own charts) needs no crumb and works from
+// anywhere, so we read the live price (CMP) from it. P/E and latest earnings are
+// quarterly fundamentals served as reference data alongside the holdings.
 
-interface YahooFinanceInstance {
-  quote(symbols: string[]): Promise<YahooQuote[]>;
-}
-
-// The default export is a *class* whose data methods live on the prototype, so it
-// must be instantiated — `YahooFinance.quote` is undefined, `new YahooFinance().quote`
-// is the real method. The bundled types model it as a static-method object, which
-// doesn't match runtime, so we cast to the constructor shape we actually use.
-const YahooFinanceCtor = YahooFinanceClass as unknown as new () => YahooFinanceInstance;
-const yahooFinance = new YahooFinanceCtor();
-
-// --- In-memory cache -------------------------------------------------------
-// The client polls every 15s. Without a cache, every poll would hit Yahoo for
-// every symbol, which risks rate-limiting / IP blocks. We cache the last good
-// batch for CACHE_TTL_MS and serve it to all callers within that window.
 const CACHE_TTL_MS = 12_000;
 
 interface CacheEntry {
-  data: Map<string, Quote>;
+  data: CmpMap;
   fetchedAt: number;
 }
-
 let cache: CacheEntry | null = null;
 
-function isFresh(entry: CacheEntry | null): entry is CacheEntry {
-  return entry !== null && Date.now() - entry.fetchedAt < CACHE_TTL_MS;
+const chartUrl = (symbol: string) =>
+  `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
+
+async function fetchCmp(symbol: string): Promise<number | null> {
+  const res = await fetch(chartUrl(symbol), {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; PortfolioDashboard/1.0)" },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`chart ${symbol} -> ${res.status}`);
+  const json = await res.json();
+  const price = json?.chart?.result?.[0]?.meta?.regularMarketPrice;
+  return typeof price === "number" ? price : null;
 }
 
-// Fetch quotes for many symbols at once. Yahoo's `quote` endpoint accepts an
-// array, so this is a single batched request rather than N requests.
-async function fetchQuotes(symbols: string[]): Promise<Map<string, Quote>> {
-  const result = new Map<string, Quote>();
-  const quotes = await yahooFinance.quote(symbols);
-
-  for (const q of quotes) {
-    if (!q?.symbol) continue;
-    result.set(q.symbol, {
-      cmp: q.regularMarketPrice ?? null,
-      // P/E and EPS (latest earnings) come from the same Yahoo quote payload.
-      // Google Finance has no official API; see CHALLENGES.md for why we source
-      // these from Yahoo instead of scraping Google.
-      peRatio: q.trailingPE ?? null,
-      latestEarnings: q.epsTrailingTwelveMonths ?? null,
-    });
-  }
-  return result;
+// Fetch all symbols in parallel. A single symbol failing yields null for that
+// symbol (rendered as "—") instead of failing the whole batch.
+async function fetchAll(symbols: string[]): Promise<CmpMap> {
+  const entries = await Promise.all(
+    symbols.map(async (s): Promise<[string, number | null]> => {
+      try {
+        return [s, await fetchCmp(s)];
+      } catch (err) {
+        console.error("[finance] price fetch failed:", err);
+        return [s, null];
+      }
+    })
+  );
+  return new Map(entries);
 }
 
-// Public entry point used by the API route. Returns { quotes, stale }.
-// `stale` is true when a live fetch failed and we fell back to the last cache.
+// Public entry point. Returns the price map + a `stale` flag. Caches the last
+// good batch for CACHE_TTL_MS so the 15s client poll never hammers Yahoo.
 export async function getQuotes(
   symbols: string[]
-): Promise<{ quotes: Map<string, Quote>; stale: boolean }> {
-  if (isFresh(cache)) {
-    return { quotes: cache.data, stale: false };
+): Promise<{ cmp: CmpMap; stale: boolean }> {
+  if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) {
+    return { cmp: cache.data, stale: false };
   }
 
-  try {
-    const data = await fetchQuotes(symbols);
+  const data = await fetchAll(symbols);
+  const anyLive = [...data.values()].some((v) => v !== null);
+
+  if (anyLive) {
     cache = { data, fetchedAt: Date.now() };
-    return { quotes: data, stale: false };
-  } catch (err) {
-    console.error("[finance] live fetch failed:", err);
-    // Graceful degradation: if we have any previous data, serve it and flag it
-    // as stale so the UI can warn the user instead of showing nothing.
-    if (cache) {
-      return { quotes: cache.data, stale: true };
-    }
-    throw err; // No cache at all — let the API route return a 502.
+    return { cmp: data, stale: false };
   }
+
+  // Total failure: serve the last good cache if we have one, flagged stale.
+  if (cache) return { cmp: cache.data, stale: true };
+  return { cmp: data, stale: true };
 }

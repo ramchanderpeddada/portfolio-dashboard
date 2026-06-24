@@ -7,24 +7,22 @@ export interface Holding {
   purchasePrice: number;
   quantity: number;
   sector: string;
+  // P/E ratio and latest EPS are quarterly fundamentals (not intraday), supplied as
+  // reference values. Live CMP is fetched per request; see lib/finance.ts.
+  peRatio: number | null;
+  latestEarnings: number | null;
 }
 
-// Live values fetched from the market for one symbol.
-export interface Quote {
-  cmp: number | null; // Current Market Price
-  peRatio: number | null; // Price / Earnings ratio
-  latestEarnings: number | null; // Trailing twelve-month EPS
-}
+// Live price map: Yahoo symbol -> Current Market Price (null if unavailable).
+export type CmpMap = Map<string, number | null>;
 
-// A fully computed row: the holding + live quote + all derived numbers.
+// A fully computed row: the holding + live price + all derived numbers.
 export interface PortfolioRow extends Holding {
   investment: number; // purchasePrice * quantity
   cmp: number | null;
   presentValue: number | null; // cmp * quantity
   gainLoss: number | null; // presentValue - investment
   portfolioPercent: number; // this row's investment as a % of the whole portfolio
-  peRatio: number | null;
-  latestEarnings: number | null;
 }
 
 // Per-sector roll-up shown above each group of rows.
@@ -45,5 +43,5 @@ export interface PortfolioResponse {
     gainLoss: number;
   };
   asOf: string; // ISO timestamp of when the data was fetched
-  stale: boolean; // true when the server served cached data after a fetch failure
+  stale: boolean; // true when no live price could be fetched (served last-known / placeholders)
 }

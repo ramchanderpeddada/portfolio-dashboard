@@ -1,20 +1,20 @@
 import type {
   Holding,
-  Quote,
+  CmpMap,
   PortfolioRow,
   SectorSummary,
   PortfolioResponse,
 } from "./types";
 
-// Pure function: given the static holdings and the live quotes, compute every
-// derived value, group by sector, and roll up the totals. No I/O here so the
-// math is easy to reason about (and unit-test).
+// Pure function: given the static holdings and the live price map, compute every
+// derived value, group by sector, and roll up the totals. No I/O here so the math
+// is easy to reason about (and unit-test).
 export function buildPortfolio(
   holdings: Holding[],
-  quotes: Map<string, Quote>,
+  cmpMap: CmpMap,
   stale: boolean
 ): PortfolioResponse {
-  // 1. Total invested across the whole portfolio — needed for the Portfolio %.
+  // 1. Total invested across the whole portfolio — needed for Portfolio %.
   const totalInvestment = holdings.reduce(
     (sum, h) => sum + h.purchasePrice * h.quantity,
     0
@@ -22,22 +22,19 @@ export function buildPortfolio(
 
   // 2. Enrich each holding into a fully computed row.
   const rows: PortfolioRow[] = holdings.map((h) => {
-    const quote = quotes.get(h.symbol);
     const investment = h.purchasePrice * h.quantity;
-    const cmp = quote?.cmp ?? null;
+    const cmp = cmpMap.get(h.symbol) ?? null;
     const presentValue = cmp !== null ? cmp * h.quantity : null;
     const gainLoss = presentValue !== null ? presentValue - investment : null;
 
     return {
-      ...h,
+      ...h, // carries peRatio + latestEarnings through
       investment,
       cmp,
       presentValue,
       gainLoss,
       portfolioPercent:
         totalInvestment > 0 ? (investment / totalInvestment) * 100 : 0,
-      peRatio: quote?.peRatio ?? null,
-      latestEarnings: quote?.latestEarnings ?? null,
     };
   });
 
@@ -66,10 +63,5 @@ export function buildPortfolio(
     gainLoss: rows.reduce((s, r) => s + (r.gainLoss ?? 0), 0),
   };
 
-  return {
-    sectors,
-    totals,
-    asOf: new Date().toISOString(),
-    stale,
-  };
+  return { sectors, totals, asOf: new Date().toISOString(), stale };
 }
